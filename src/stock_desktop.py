@@ -1016,7 +1016,10 @@ class StockDesktopApp(QWidget):
         # - Qt.Window 明确顶级窗口身份（虽然 QWidget 默认就是 Window，但显式更稳）
         # - FramelessWindowHint 无标题栏
         # - WindowStaysOnTopHint 始终置顶
-        # - WindowDoesNotAcceptFocus 不抢焦点、不在任务栏、但鼠标事件正常（不像 Tool 会丢 move）
+        # - WindowDoesNotAcceptFocus 不抢焦点、但鼠标事件正常（不像 Tool 会丢 move）
+        #
+        # 任务栏不显示图标由 _hide_from_taskbar() 用 Win32 WS_EX_TOOLWINDOW 实现，
+        # 这样既能去掉任务栏按钮，又不会像 Qt.Tool 那样丢失鼠标 move 事件（拖不动）。
         flags = (Qt.Window
                  | Qt.FramelessWindowHint
                  | Qt.WindowStaysOnTopHint
@@ -1026,6 +1029,52 @@ class StockDesktopApp(QWidget):
         self.setWindowFlags(flags)
         wc = self.config.get_window_config()
         self.move(int(wc.get("x", 100)), int(wc.get("y", 100)))
+
+    def _hide_from_taskbar(self):
+        """Windows: 任务栏不显示本窗口，但系统托盘图标保留。
+
+        做法：给原生窗口加 WS_EX_TOOLWINDOW 扩展样式，并去掉 WS_EX_APPWINDOW。
+        效果等同于任务栏上的"隐藏图标"行为 —— 窗口照常显示、可拖动，
+        只有任务栏按钮消失；QSystemTrayIcon 是独立的，不受影响。
+
+        注意：setWindowFlags 会重建原生窗口（HWND 会变），
+        所以每次改过 flags 后都要重新调用一次。
+        """
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            hwnd = wintypes.HWND(int(self.winId()))
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080   # 工具窗口：不进任务栏
+            WS_EX_APPWINDOW = 0x00040000    # 强制出现在任务栏（要去掉）
+
+            user32 = ctypes.windll.user32
+            # 64 位下 HWND 是 64 位指针，必须显式声明 argtypes，
+            # 否则默认按 32 位 int 传参会截断 HWID，导致设置无效。
+            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongW.restype = wintypes.LONG
+            user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+            user32.SetWindowLongW.restype = wintypes.LONG
+
+            exstyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            exstyle |= WS_EX_TOOLWINDOW
+            exstyle &= ~WS_EX_APPWINDOW
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, exstyle)
+        except Exception as e:
+            print(f"[Taskbar] 隐藏任务栏图标失败: {e}")
+
+    def showEvent(self, event):
+        """窗口显示后应用"任务栏不显示"样式。
+
+        放在 showEvent 里可以覆盖所有显示路径：
+        启动、从托盘恢复、配置变更后重设 flags 等。
+        """
+        super().showEvent(event)
+        # 延后一拍，确保原生窗口完全创建后再设置扩展样式
+        QTimer.singleShot(0, self._hide_from_taskbar)
 
     def paintEvent(self, event):
         """手动绘制半透明背景。
@@ -1194,6 +1243,8 @@ class StockDesktopApp(QWidget):
         if int(self.windowFlags()) != int(flags):
             self.setWindowFlags(flags)
             self.show()
+            # setWindowFlags 重建了原生窗口，需要重新应用任务栏隐藏样式
+            QTimer.singleShot(0, self._hide_from_taskbar)
 
         self.update()
         self._restyle_all()
