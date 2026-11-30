@@ -31,7 +31,7 @@
 - ⌨️ **可自定义全局快捷键** — 默认 `Alt+E`
 - 🔄 **新浪 + 腾讯双数据源** — 自动重试
 - 📌 **窗口置顶 / 自由拖动**
-- 🖥️ **系统托盘 + 双击恢复**
+- 🖥️ **系统托盘 + 双击恢复**（任务栏不占位）
 - 💾 **配置实时保存**
 - 🇨🇳 **完整支持中文路径和中文 alias**
 - 📦 **单文件 exe，绿色无依赖**
@@ -48,7 +48,7 @@
 
 > 推荐普通用户直接下载 exe，**无需安装 Python**。
 
-### 最新版 (v1.0.0)
+### 最新版 (v1.1.0)
 
 | 平台 | 文件 | 大小 |
 | :--- | :--- | :---: |
@@ -149,7 +149,7 @@ A: PyInstaller 打包偶尔被启发式扫描误报，是已知问题。添加�
 - ⌨️ **Customizable global hotkey** — defaults to `Alt+E`
 - 🔄 **Sina + Tencent dual data source** — auto-retry
 - 📌 **Always-on-top / freely draggable**
-- 🖥️ **System tray / double-click to restore**
+- 🖥️ **System tray / double-click to restore** (no taskbar button)
 - 💾 **Config saved in real time**
 - 🇨🇳 **Full Chinese path & alias support**
 - 📦 **Single-file exe, zero dependencies**
@@ -162,7 +162,7 @@ A: PyInstaller 打包偶尔被启发式扫描误报，是已知问题。添加�
 
 > Most users should grab the prebuilt exe. **No Python required.**
 
-### Latest release (v1.0.0)
+### Latest release (v1.1.0)
 
 | Platform | File | Size |
 | :--- | :--- | :---: |
