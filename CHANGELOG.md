@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2024-XX-XX
+
+### 新增 / Added
+- **任务栏不再显示窗口图标**，仅保留右下角系统托盘图标
+  - 实现方式：Windows 原生 `WS_EX_TOOLWINDOW` 扩展样式
+  - 相比 `Qt.Tool` 标志的优势：不会丢失鼠标 move 事件，拖动照常工作
+  - 托盘图标（`QSystemTrayIcon`）完全独立，不受影响
+
+### 修复 / Fixed
+- 64 位环境下 HWND 被截断导致 Win32 扩展样式设置失效（补充 `ctypes.argtypes` 声明）
+
 ## [1.0.0] - 2024-XX-XX
 
 ### 🎉 Initial Release
@@ -39,4 +50,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 跨 pynput 版本兼容（`GlobalHotKeys` 主路径 + `add_hotkey` 备选 + Qt 窗口级兜底）
 - GitHub Actions CI（3 OS × 3 Python 矩阵）
 
-[1.0.0]: https://github.com/yourname/ashare-watch-helper/releases/tag/v1.0.0
+[1.0.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.0.0
+[1.1.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.1.0
