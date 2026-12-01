@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2024-XX-XX
+
+### 新增 / Added
+- **买一 / 卖一挂单量（手）** 两列，实时盘口挂单量
+- **涨停封成比** 列 = 涨停封单金额 / 流通市值（仅在封住涨停时显示）
+- **上证指数固定在第一行**，作为大盘基准，不可删除 / 不可排序
+- **集合竞价实时数据**
+  - 09:15-09:25 开盘集合竞价、14:57-15:00 收盘集合竞价
+  - 显示虚拟撮合价与实时挂单变化
+  - 底部状态栏显示 `集合竞价` / `连续竞价` / `午间休市` / `休市`
+- **按交易时段自适应刷新频率**：交易时段高频、午休减半、休市大幅降低
+- 盘前 / 集合竞价接口返回 price=0 时，用买一价 / 卖一价兜底
+
+### 变更 / Changed
+- **数据源改用腾讯财经完整接口**（`qt.gtimg.cn/q=sh600519`）
+  - 字段齐全：五档盘口、涨停价、跌停价、流通市值、总市值
+  - 新浪接口降级为备源，仅提供价格兜底
+- 表格列结构：`名称 | 最新价 | 涨跌幅 | 买1 | 卖1 | 封成比`
+- 表头与数据行放在同一个 `QGridLayout`，列宽天然对齐
+- 内置指数改用内部 ID（`IDX_SH` / `IDX_SZ` / `IDX_CY`），避免与 `000001` 平安银行混淆
+
+### 修复 / Fixed
+- 上证指数与深市 `000001`（平安银行）代码反查冲突，导致数据串行
+- 收盘集合竞价时段边界（14:57）归类错误
+
 ## [1.1.0] - 2024-XX-XX
 
 ### 新增 / Added
@@ -52,3 +77,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [1.0.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.0.0
 [1.1.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.1.0
+[1.2.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.2.0
