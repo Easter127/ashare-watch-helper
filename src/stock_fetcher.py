@@ -1,332 +1,437 @@
+# -*- coding: utf-8 -*-
 """
-行情数据获取模块 - 使用新浪财经API获取实时行情
-通过新浪财经HTTP接口获取数据，稳定可靠，支持批量查询
-备用：腾讯财经接口
+行情数据获取模块
+================
+主源：腾讯财经完整接口（qt.gtimg.cn/q=sh600519）—— 字段齐全，含五档盘口、涨停价、流通市值
+备源：新浪财经（hq.sinajs.cn）—— 仅用于价格兜底
+
+提供能力：
+- 最新价 / 涨跌幅
+- 买一、卖一挂单量（手）
+- 涨停封成比（封单金额 / 流通市值）
+- 集合竞价期间的虚拟撮合价与实时挂单
 """
-import threading
 import re
-import requests
+import threading
 import time
 from datetime import datetime
 
-# 请求超时时间（秒）— 分连接和读取
+import requests
+
+# 请求超时（连接, 读取）
 CONNECT_TIMEOUT = 3
 READ_TIMEOUT = 5
-TIMEOUT = (CONNECT_TIMEOUT, READ_TIMEOUT)  # 元组: (连接超时, 读取超时)
+TIMEOUT = (CONNECT_TIMEOUT, READ_TIMEOUT)
 
-# 最大重试次数
 MAX_RETRIES = 3
 RETRY_DELAY = 0.5  # 重试间隔秒
 
-# 请求头
 HEADERS = {
     'Referer': 'https://finance.sina.com.cn',
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 }
 
-# 腾讯请求头
 TENCENT_HEADERS = {
     'Referer': 'https://gu.qq.com/',
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 }
 
+# 内置指数：内部代码 -> (腾讯前缀代码, 显示名)
+# 用内部 ID 避免和个股代码冲突（比如 000001 在深市是平安银行，在沪市是上证指数）
+INDEX_SPECS = {
+    "IDX_SH": ("sh000001", "上证指数"),
+    "IDX_SZ": ("sz399001", "深证成指"),
+    "IDX_CY": ("sz399006", "创业板指"),
+}
+
 
 class StockFetcher:
-    """行情数据获取器 - 基于新浪/腾讯财经API"""
+    """行情数据获取器 - 腾讯为主 / 新浪为备"""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._name_cache = {}
 
-    def _get_market_prefix(self, code):
-        """
-        根据代码判断市场前缀
-        新浪格式: sh600519, sz000001
+    # ------------------------------------------------------------------
+    # 代码转换
+    # ------------------------------------------------------------------
+    def _resolve_code(self, code):
+        """把内部代码转成 (市场前缀, 纯数字代码)。
+
+        内置指数（IDX_SH 等）走映射表；其余按数字前缀判断市场。
         """
         code = code.strip()
-        if code.startswith('6'):
-            return 'sh', code  # 沪市
-        elif code.startswith('0') or code.startswith('3'):
-            return 'sz', code  # 深市
-        elif code.startswith('8') or code.startswith('4'):
-            return 'bj', code  # 北交所
-        else:
-            return 'sz', code  # 默认深市
+        if code in INDEX_SPECS:
+            full = INDEX_SPECS[code][0]
+            return full[:2], full[2:]
 
+        if code.startswith('6'):
+            return 'sh', code      # 沪市
+        if code.startswith('0') or code.startswith('3'):
+            return 'sz', code      # 深市
+        if code.startswith('8') or code.startswith('4'):
+            return 'bj', code      # 北交所
+        if code.startswith('9'):
+            return 'sh', code      # 沪B / 指数类
+        return 'sz', code          # 默认深市
+
+    def _tencent_code(self, code):
+        prefix, num = self._resolve_code(code)
+        return f"{prefix}{num}"
+
+    def _sina_code(self, code):
+        prefix, num = self._resolve_code(code)
+        return f"{prefix}{num}"
+
+    def is_index(self, code):
+        return code.strip() in INDEX_SPECS
+
+    # ------------------------------------------------------------------
+    # 对外接口
+    # ------------------------------------------------------------------
     def get_stock_info(self, code):
-        """
-        获取单只标的实时信息
-        """
         results = self.get_stocks_info([code])
         if results:
             return results[0]
         return self._error_result(code, "获取失败")
 
     def get_stocks_info(self, codes):
-        """
-        批量获取多只标的信息
-        使用新浪财经接口，一次性查询多只标的
-        """
+        """批量获取多只标的信息。腾讯优先，失败回退新浪。"""
         if not codes:
             return []
 
-        try:
-            # 构建新浪查询字符串
-            sina_codes = []
-            code_map = {}  # 前缀+code -> 原始code
-            for code in codes:
-                prefix, stock_code = self._get_market_prefix(code)
-                sina_code = f"{prefix}{stock_code}"
-                sina_codes.append(sina_code)
-                code_map[sina_code] = code
+        # 一次请求全部，腾讯格式信息最全
+        result = self._fetch_from_tencent(codes)
+        if result and any(r.get("valid") for r in result):
+            return result
 
-            # 新浪接口URL — 优先用HTTP，避免HTTPS超时
-            # 尝试多个域名，依次重试
-            urls = [
-                f"http://hq.sinajs.cn/list={','.join(sina_codes)}",
-                f"https://hq.sinajs.cn/list={','.join(sina_codes)}",
-                f"http://money.sinajs.cn/list={','.join(sina_codes)}",
-            ]
+        print("[Fetcher] 腾讯接口失败，回退新浪...")
+        fallback = self._fetch_from_sina(codes)
+        if fallback and any(r.get("valid") for r in fallback):
+            return fallback
 
-            resp = None
-            last_err = None
-            for url in urls:
-                for attempt in range(MAX_RETRIES):
-                    try:
-                        session = requests.Session()
-                        session.headers.update(HEADERS)
-                        resp = session.get(url, timeout=TIMEOUT)
-                        resp.encoding = 'gbk'
-                        if resp.status_code == 200 and resp.text.strip():
-                            break
-                        last_err = f"HTTP {resp.status_code}"
-                    except Exception as e:
-                        last_err = e
-                        time.sleep(RETRY_DELAY)
-                if resp and resp.status_code == 200 and resp.text.strip():
-                    break
+        # 都失败：合并两边数据，至少保留能拿到的
+        merged = []
+        for i, code in enumerate(codes):
+            t = result[i] if result and i < len(result) else None
+            s = fallback[i] if fallback and i < len(fallback) else None
+            merged.append(self._merge(t, s, code))
+        return merged
 
-            if not resp or not resp.text.strip():
-                raise requests.exceptions.ConnectionError(f"所有新浪接口均失败: {last_err}")
+    @staticmethod
+    def _merge(t, s, code):
+        """合并两个源，优先取有效的。"""
+        if t and t.get("valid"):
+            return t
+        if s and s.get("valid"):
+            return s
+        return t or s or StockFetcher._error_result(code, "获取失败")
 
-            results = []
-            # 解析返回数据
-            # 格式: var hq_str_sh600519="贵州茅台,1800.000,1799.000,1805.000,..."
-            lines = resp.text.strip().split('\n')
-
-            for line in lines:
-                line = line.strip()
-                if not line:
-                    continue
-
-                try:
-                    # 提取代码和名称
-                    match = re.match(r'var hq_str_(\w+)="(.*)"', line)
-                    if not match:
-                        continue
-
-                    sina_code = match.group(1)
-                    content = match.group(2)
-
-                    if not content:
-                        # 空数据
-                        orig_code = code_map.get(sina_code, sina_code)
-                        results.append(self._error_result(orig_code, "无数据"))
-                        continue
-
-                    fields = content.split(',')
-
-                    # 新浪行情数据字段（A股）:
-                    # 0:名称, 1:今开, 2:昨收, 3:最新价, 4:最高, 5:最低, 6:买1, 7:卖1
-                    # 8:成交量(股), 9:成交额, ... 30:日期, 31:时间
-                    name = fields[0]
-                    open_price = self._safe_float(fields[1])
-                    pre_close = self._safe_float(fields[2])
-                    price = self._safe_float(fields[3])
-                    high = self._safe_float(fields[4])
-                    low = self._safe_float(fields[5])
-                    volume = self._safe_int(fields[8])
-                    amount = self._safe_float(fields[9])
-                    date_str = fields[30] if len(fields) > 30 else ""
-                    time_str = fields[31] if len(fields) > 31 else ""
-
-                    # 涨跌幅计算
-                    if pre_close and pre_close > 0:
-                        change_pct = (price - pre_close) / pre_close * 100
-                        change_amt = price - pre_close
-                    else:
-                        change_pct = 0.0
-                        change_amt = 0.0
-
-                    orig_code = code_map.get(sina_code, sina_code)
-
-                    # 缓存名称
-                    self._name_cache[orig_code] = name
-
-                    results.append({
-                        'code': orig_code,
-                        'name': name,
-                        'price': price,
-                        'change_pct': round(change_pct, 2),
-                        'change_amt': round(change_amt, 3),
-                        'high': high,
-                        'low': low,
-                        'open': open_price,
-                        'pre_close': pre_close,
-                        'volume': volume,
-                        'amount': amount,
-                        'date': date_str,
-                        'time': time_str,
-                        'valid': True if price and price > 0 else False
-                    })
-
-                except Exception as e:
-                    print(f"[Fetcher] 解析数据失败: {e}, line: {line[:50]}")
-                    orig_code = code_map.get(sina_code, '')
-                    results.append(self._error_result(orig_code, str(e)))
-
-            # 确保返回数量与输入一致
-            while len(results) < len(codes):
-                results.append(self._error_result(codes[len(results)], "解析失败"))
-
-            return results
-
-        except requests.exceptions.ConnectionError:
-            # 网络错误，尝试腾讯接口
-            print("[Fetcher] 新浪接口连接失败，尝试腾讯接口...")
-            return self._fetch_from_tencent(codes)
-        except Exception as e:
-            print(f"[Fetcher] 新浪接口获取失败: {e}")
-            # 尝试腾讯接口
-            try:
-                return self._fetch_from_tencent(codes)
-            except Exception as e2:
-                print(f"[Fetcher] 腾讯接口也失败: {e2}")
-                return [self._error_result(c, str(e2)) for c in codes]
-
+    # ------------------------------------------------------------------
+    # 腾讯完整接口
+    # ------------------------------------------------------------------
     def _fetch_from_tencent(self, codes):
-        """腾讯财经接口作为备用"""
+        """腾讯财经完整行情。字段位置（~ 分隔）：
+
+        1=名字 2=代码 3=当前价 4=昨收 5=今开 6=成交量(手)
+        9=买一价 10=买一量(手) 19=卖一价 20=卖一量(手)
+        30=时间(yyyymmddhhmmss) 33=最高 34=最低
+        44=流通市值(亿) 45=总市值(亿) 47=涨停价 48=跌停价
+        """
+        tencent_codes = []
+        code_map = {}
+        for code in codes:
+            tc = self._tencent_code(code)
+            tencent_codes.append(tc)
+            code_map[tc] = code
+
+        url = f"http://qt.gtimg.cn/q={','.join(tencent_codes)}"
+        resp = self._http_get(url, TENCENT_HEADERS)
+        if resp is None:
+            return None
+
         results = []
-        try:
-            # 构建腾讯查询字符串
-            tencent_codes = []
-            code_map = {}
-            for code in codes:
-                prefix, stock_code = self._get_market_prefix(code)
-                # 腾讯格式: s_sh600519, s_sz000001
-                tencent_code = f"s_{prefix}{stock_code}"
-                tencent_codes.append(tencent_code)
-                code_map[tencent_code] = code
-
-            # 腾讯接口 — 也尝试HTTP + HTTPS，加重试
-            urls = [
-                f"http://qt.gtimg.cn/q={','.join(tencent_codes)}",
-                f"https://qt.gtimg.cn/q={','.join(tencent_codes)}",
-            ]
-
-            resp = None
-            last_err = None
-            for url in urls:
-                for attempt in range(MAX_RETRIES):
-                    try:
-                        resp = requests.get(url, timeout=TIMEOUT, headers=TENCENT_HEADERS)
-                        resp.encoding = 'gbk'
-                        if resp.status_code == 200 and resp.text.strip():
-                            break
-                        last_err = f"HTTP {resp.status_code}"
-                    except Exception as e:
-                        last_err = e
-                        time.sleep(RETRY_DELAY)
-                if resp and resp.status_code == 200 and resp.text.strip():
-                    break
-
-            if not resp or not resp.text.strip():
-                raise Exception(f"腾讯接口均失败: {last_err}")
-
-            lines = resp.text.strip().split(';')
-
-            for line in lines:
-                line = line.strip()
-                if not line:
+        for line in resp.text.strip().split(';'):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                m = re.match(r'v_(\w+)="(.*)"', line)
+                if not m:
                     continue
+                tencent_code = m.group(1)
+                content = m.group(2)
+                if not content:
+                    orig = code_map.get(tencent_code, tencent_code)
+                    results.append(self._error_result(orig, "无数据"))
+                    continue
+                results.append(self._parse_tencent(content, code_map, tencent_code))
+            except Exception as e:
+                print(f"[Fetcher] 腾讯解析失败: {e}")
 
-                try:
-                    match = re.match(r'v_s_(\w+)="(.*)"', line)
-                    if not match:
-                        continue
+        return self._align_results(results, codes)
 
-                    tencent_code = match.group(1)
-                    content = match.group(2)
+    def _parse_tencent(self, content, code_map, tencent_code=""):
+        f = content.split('~')
+        # 原始代码：必须用腾讯唯一代码（sh000001 / sz000001）反查。
+        # 不能用 f[2]（纯数字代码），因为上证指数和深市 000001 数字部分相同。
+        orig = code_map.get(tencent_code)
+        if orig is None:
+            tcode = f[2] if len(f) > 2 else ''
+            for tk, oc in code_map.items():
+                if tk[2:] == tcode:
+                    orig = oc
+                    break
+        if orig is None:
+            orig = tencent_code or (f[2] if len(f) > 2 else '')
 
-                    if not content:
-                        orig_code = code_map.get(f"s_{tencent_code}", tencent_code)
-                        results.append(self._error_result(orig_code, "无数据"))
-                        continue
+        name = f[1] if len(f) > 1 else ''
+        price = self._f(f, 3)
+        pre_close = self._f(f, 4)
+        open_price = self._f(f, 5)
+        high = self._f(f, 33)
+        low = self._f(f, 34)
+        volume = self._i(f, 6)              # 手
+        amount = self._f(f, 37) * 1e4      # 万元 -> 元
 
-                    fields = content.split('~')
-                    # 腾讯简版行情:
-                    # 0:代码, 1:名称, 2:最新价, 3:昨收, 4:今开, 5:成交量(手)
-                    # 6:涨跌额, 7:涨跌幅, ... 31:最高, 32:最低
+        # 五档盘口
+        bid1_price = self._f(f, 9)
+        bid1_vol = self._i(f, 10)          # 手
+        ask1_price = self._f(f, 19)
+        ask1_vol = self._i(f, 20)          # 手
 
-                    name = fields[1] if len(fields) > 1 else ''
-                    price = self._safe_float(fields[2]) if len(fields) > 2 else 0
-                    pre_close = self._safe_float(fields[3]) if len(fields) > 3 else 0
-                    open_price = self._safe_float(fields[4]) if len(fields) > 4 else 0
-                    change_amt = self._safe_float(fields[6]) if len(fields) > 6 else 0
-                    change_pct = self._safe_float(fields[7]) if len(fields) > 7 else 0
-                    high = self._safe_float(fields[31]) if len(fields) > 31 else 0
-                    low = self._safe_float(fields[32]) if len(fields) > 32 else 0
-                    volume = self._safe_int(fields[5]) if len(fields) > 5 else 0
+        limit_up = self._f(f, 47)
+        limit_down = self._f(f, 48)
+        float_cap = self._f(f, 44) * 1e8   # 亿 -> 元
+        total_cap = self._f(f, 45) * 1e8
 
-                    orig_code = code_map.get(f"s_{tencent_code}", tencent_code)
-                    self._name_cache[orig_code] = name
+        # 时间
+        ts = f[30] if len(f) > 30 else ''
+        trade_time = self._parse_time(ts)
 
-                    results.append({
-                        'code': orig_code,
-                        'name': name,
-                        'price': price,
-                        'change_pct': round(change_pct, 2),
-                        'change_amt': round(change_amt, 3),
-                        'high': high,
-                        'low': low,
-                        'open': open_price,
-                        'pre_close': pre_close,
-                        'volume': volume,
-                        'amount': 0.0,
-                        'valid': True if price and price > 0 else False
-                    })
+        # 集合竞价 / 盘前：接口可能给 price=0，用盘口价兜底
+        if price <= 0:
+            if bid1_price > 0:
+                price = bid1_price
+            elif ask1_price > 0:
+                price = ask1_price
+            elif pre_close > 0:
+                price = pre_close
 
-                except Exception as e:
-                    print(f"[Fetcher] 腾讯数据解析失败: {e}")
-                    results.append(self._error_result(code, str(e)))
+        if pre_close > 0:
+            change_amt = price - pre_close
+            change_pct = change_amt / pre_close * 100
+        else:
+            change_amt = 0.0
+            change_pct = 0.0
 
-            while len(results) < len(codes):
-                results.append(self._error_result(codes[len(results)], "解析失败"))
+        seal_ratio = self._calc_seal_ratio(price, limit_up, bid1_vol, float_cap)
 
-            return results
+        self._name_cache[orig] = name
+        return {
+            'code': orig,
+            'name': name,
+            'price': price,
+            'change_pct': round(change_pct, 2),
+            'change_amt': round(change_amt, 3),
+            'high': high,
+            'low': low,
+            'open': open_price,
+            'pre_close': pre_close,
+            'volume': volume,
+            'amount': amount,
+            # 五档
+            'bid1_price': bid1_price,
+            'bid1_vol': bid1_vol,        # 手
+            'ask1_price': ask1_price,
+            'ask1_vol': ask1_vol,        # 手
+            # 涨跌停与市值
+            'limit_up': limit_up,
+            'limit_down': limit_down,
+            'float_cap': float_cap,
+            'total_cap': total_cap,
+            'seal_ratio': seal_ratio,    # 涨停封成比 %
+            'trade_time': trade_time,
+            'valid': price > 0,
+        }
 
-        except Exception as e:
-            print(f"[Fetcher] 腾讯接口也失败: {e}")
-            return [self._error_result(c, str(e)) for c in codes]
+    @staticmethod
+    def _calc_seal_ratio(price, limit_up, bid1_vol_hand, float_cap):
+        """涨停封成比 = 涨停价上的封单金额 / 流通市值 × 100%
 
-    def _safe_float(self, val):
-        """安全转换为float"""
+        - bid1_vol_hand：买一挂单量（手）→ ×100 转股
+        - float_cap：流通市值（元）
+        仅当现价已封住涨停价时才有意义，否则返回 0。
+        """
+        if limit_up <= 0 or float_cap <= 0 or bid1_vol_hand <= 0:
+            return 0.0
+        # 现价未达涨停价（容差半个最小变动单位）
+        if price < limit_up - 0.005:
+            return 0.0
+        seal_value = limit_up * bid1_vol_hand * 100   # 元
+        return round(seal_value / float_cap * 100, 3)
+
+    @staticmethod
+    def _parse_time(ts):
+        """'20261201095033' -> '2026-12-01 09:50:33'；解析失败返回空串。"""
+        if not ts or len(ts) < 14:
+            return ""
         try:
-            v = float(val)
-            return v if v == v else 0.0  # 检查NaN
-        except (ValueError, TypeError):
+            return (f"{ts[0:4]}-{ts[4:6]}-{ts[6:8]} "
+                    f"{ts[8:10]}:{ts[10:12]}:{ts[12:14]}")
+        except Exception:
+            return ""
+
+    # ------------------------------------------------------------------
+    # 新浪接口（备源，仅价格）
+    # ------------------------------------------------------------------
+    def _fetch_from_sina(self, codes):
+        sina_codes = []
+        code_map = {}
+        for code in codes:
+            sc = self._sina_code(code)
+            sina_codes.append(sc)
+            code_map[sc] = code
+
+        urls = [
+            f"http://hq.sinajs.cn/list={','.join(sina_codes)}",
+            f"https://hq.sinajs.cn/list={','.join(sina_codes)}",
+            f"http://money.sinajs.cn/list={','.join(sina_codes)}",
+        ]
+
+        resp = None
+        for url in urls:
+            resp = self._http_get(url, HEADERS)
+            if resp is not None and resp.text.strip():
+                break
+
+        if resp is None or not resp.text.strip():
+            return None
+
+        results = []
+        for line in resp.text.strip().split('\n'):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                m = re.match(r'var hq_str_(\w+)="(.*)"', line)
+                if not m:
+                    continue
+                sina_code = m.group(1)
+                content = m.group(2)
+                orig = code_map.get(sina_code, sina_code)
+                if not content:
+                    results.append(self._error_result(orig, "无数据"))
+                    continue
+                results.append(self._parse_sina(content, orig))
+            except Exception as e:
+                print(f"[Fetcher] 新浪解析失败: {e}")
+
+        return self._align_results(results, codes)
+
+    def _parse_sina(self, content, orig):
+        """新浪格式（仅取可靠的价格字段，盘口格式随版本变化故不依赖）。"""
+        f = content.split(',')
+        name = f[0] if f else ''
+        open_price = self._s(f, 1)
+        pre_close = self._s(f, 2)
+        price = self._s(f, 3)
+        high = self._s(f, 4)
+        low = self._s(f, 5)
+
+        if price <= 0:
+            if pre_close > 0:
+                price = pre_close
+
+        if pre_close > 0:
+            change_amt = price - pre_close
+            change_pct = change_amt / pre_close * 100
+        else:
+            change_amt = 0.0
+            change_pct = 0.0
+
+        self._name_cache[orig] = name
+        return {
+            'code': orig,
+            'name': name,
+            'price': price,
+            'change_pct': round(change_pct, 2),
+            'change_amt': round(change_amt, 3),
+            'high': high,
+            'low': low,
+            'open': open_price,
+            'pre_close': pre_close,
+            'volume': 0,
+            'amount': 0.0,
+            'bid1_price': 0.0, 'bid1_vol': 0,
+            'ask1_price': 0.0, 'ask1_vol': 0,
+            'limit_up': 0.0, 'limit_down': 0.0,
+            'float_cap': 0.0, 'total_cap': 0.0,
+            'seal_ratio': 0.0,
+            'trade_time': '',
+            'valid': price > 0,
+        }
+
+    # ------------------------------------------------------------------
+    # 工具
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _f(f, idx):
+        """安全取 float"""
+        try:
+            return float(f[idx])
+        except (IndexError, ValueError, TypeError):
             return 0.0
 
-    def _safe_int(self, val):
-        """安全转换为int"""
+    @staticmethod
+    def _i(f, idx):
+        """安全取 int"""
         try:
-            return int(float(val))
-        except (ValueError, TypeError):
+            return int(float(f[idx]))
+        except (IndexError, ValueError, TypeError):
             return 0
 
+    @staticmethod
+    def _s(f, idx):
+        """安全取 float（新浪用）"""
+        try:
+            v = float(f[idx])
+            return v if v == v else 0.0
+        except (IndexError, ValueError, TypeError):
+            return 0.0
+
+    @staticmethod
+    def _http_get(url, headers):
+        """带重试的 GET"""
+        last_err = None
+        for attempt in range(MAX_RETRIES):
+            try:
+                resp = requests.get(url, timeout=TIMEOUT, headers=headers)
+                resp.encoding = 'gbk'
+                if resp.status_code == 200 and resp.text.strip():
+                    return resp
+                last_err = f"HTTP {resp.status_code}"
+            except Exception as e:
+                last_err = e
+                time.sleep(RETRY_DELAY)
+        print(f"[Fetcher] 请求失败 {url}: {last_err}")
+        return None
+
+    def _align_results(self, results, codes):
+        """保证返回数量与顺序和输入一致。"""
+        by_code = {r.get('code'): r for r in results if r}
+        out = []
+        for c in codes:
+            if c in by_code:
+                out.append(by_code[c])
+            else:
+                out.append(self._error_result(c, "解析失败"))
+        return out
+
     def _error_result(self, code, error_msg=""):
-        """生成错误结果"""
         name = self._name_cache.get(code, code)
+        if code in INDEX_SPECS:
+            name = INDEX_SPECS[code][1]
         return {
             'code': code,
             'name': name,
@@ -339,12 +444,17 @@ class StockFetcher:
             'pre_close': 0.0,
             'volume': 0,
             'amount': 0.0,
+            'bid1_price': 0.0, 'bid1_vol': 0,
+            'ask1_price': 0.0, 'ask1_vol': 0,
+            'limit_up': 0.0, 'limit_down': 0.0,
+            'float_cap': 0.0, 'total_cap': 0.0,
+            'seal_ratio': 0.0,
+            'trade_time': '',
             'valid': False,
-            'error': error_msg
+            'error': error_msg,
         }
 
     def clear_cache(self):
-        """清除缓存"""
         with self._lock:
             self._name_cache.clear()
 

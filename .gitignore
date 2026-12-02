@@ -63,4 +63,6 @@ desktop.ini
 
 # Build artifacts (regenerable)
 build/
+build_work/
+dist_*/
 *.manifest
