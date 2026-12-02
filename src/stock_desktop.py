@@ -37,11 +37,28 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QPushButton, QDialog, QListWidget, QLineEdit, QComboBox, QCheckBox,
+    QPushButton, QDialog, QListWidget, QListWidgetItem, QLineEdit, QComboBox, QCheckBox,
     QSpinBox, QSlider, QDoubleSpinBox, QMessageBox, QMenu, QFrame,
     QInputDialog, QShortcut, QSizePolicy, QGroupBox, QFormLayout,
     QFontComboBox, QColorDialog, QTabWidget, QStyle
 )
+
+# 控制台编码安全：Windows 控制台默认 cp1252 / cp936，CI runner 也可能不是 UTF-8。
+# 中文日志直接 print 会抛 UnicodeEncodeError（会让 CI 与英文系统上的程序直接崩溃），
+# 这里统一把 stdout/stderr 改成 UTF-8 且对无法编码的字符做降级处理。
+def _force_utf8_stdio() -> None:
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+_force_utf8_stdio()
 
 # Windows 高 DPI
 if sys.platform == "win32":
@@ -55,7 +72,7 @@ if sys.platform == "win32":
             pass
 
 # 数据源
-from stock_fetcher import get_stock_fetcher  # noqa: E402
+from stock_fetcher import get_stock_fetcher, INDEX_SPECS  # noqa: E402
 
 # pynput（可选）
 try:
@@ -118,6 +135,26 @@ DEFAULT_HOTKEY = "<alt>+e"  # 默认 Alt+E
 DEFAULT_STOCKS = [
     {"code": "600519", "alias": "贵州茅台"},  # 默认贵州茅台
 ]
+
+# 上证指数：永远显示在第一行，用户不可删除/替换
+INDEX_ROW_CODE = "IDX_SH"
+INDEX_ROW_NAME = INDEX_SPECS[INDEX_ROW_CODE][1]
+
+# 交易时段定义（HH:MM）
+AUCTION_OPEN = ("09:15", "09:25")    # 开盘集合竞价
+TRADING_AM = ("09:30", "11:30")      # 上午连续竞价
+TRADING_PM = ("13:00", "14:57")      # 下午连续竞价
+AUCTION_CLOSE = ("14:57", "15:00")   # 收盘集合竞价
+
+# 行情状态标签
+STATUS_CLOSED = "休市"
+STATUS_AUCTION = "集合竞价"
+STATUS_TRADING = "连续竞价"
+STATUS_LUNCH = "午间休市"
+
+# 表格列数：名称 | 最新价 | 涨跌幅 | 买1 | 卖1 | 封成比
+COL_COUNT = 6
+COL_HEADERS = ["名称", "最新价", "涨跌幅", "买1", "卖1", "封成比"]
 
 # 主题色（每条都可被用户覆盖）
 DEFAULT_COLORS = {
@@ -274,12 +311,24 @@ class StockConfig:
         return False
 
     def move_stock(self, code, delta):
-        stocks = self.get_stocks()
-        for i, s in enumerate(stocks):
+        """上移/下移用户股票（上证指数固定行不参与排序）。"""
+        all_stocks = self.get_stocks()
+        user = [s for s in all_stocks if s["code"] != INDEX_ROW_CODE]
+        for i, s in enumerate(user):
             if s["code"] == code:
                 j = i + delta
-                if 0 <= j < len(stocks):
-                    stocks[i], stocks[j] = stocks[j], stocks[i]
+                if 0 <= j < len(user):
+                    user[i], user[j] = user[j], user[i]
+                    # 写回：保留原列表中固定行的位置
+                    new_list = []
+                    ui = 0
+                    for orig in all_stocks:
+                        if orig["code"] == INDEX_ROW_CODE:
+                            new_list.append(orig)
+                        else:
+                            new_list.append(user[ui])
+                            ui += 1
+                    self.config["stocks"] = new_list
                     self.save_config()
                     return True
         return False
@@ -847,8 +896,16 @@ class ConfigDialog(QDialog):
 
     # ---- 列表操作 ----
     def _refresh_list(self):
+        """股票列表 —— 上证指数固定在第一行，不可删除。"""
         self.listbox.clear()
+        # 上证指数固定行
+        item = QListWidgetItem(f"{INDEX_ROW_NAME}    —    固定显示")
+        item.setFlags(Qt.ItemIsEnabled)  # 不可选中/删除
+        item.setToolTip("上证指数固定显示在主窗口第一行，不可删除")
+        self.listbox.addItem(item)
         for s in self.config.get_stocks():
+            if s["code"] == INDEX_ROW_CODE:
+                continue
             self.listbox.addItem(f"{s['code']}    —    {s.get('alias', s['code'])}")
 
     def _add(self):
@@ -859,12 +916,25 @@ class ConfigDialog(QDialog):
         self.config.add_stock(code.strip(), alias.strip() if ok2 and alias.strip() else None)
         self._refresh_list()
 
-    def _edit_alias(self):
+    def _user_rows(self):
+        """配置列表里属于用户的行（跳过第 0 行的上证指数）。"""
+        return [s for s in self.config.get_stocks() if s["code"] != INDEX_ROW_CODE]
+
+    def _selected_user_stock(self):
+        """取当前选中的用户股票；选上证指数或未选中时返回 None。"""
         row = self.listbox.currentRow()
-        if row < 0: return
-        stocks = self.config.get_stocks()
-        if row >= len(stocks): return
-        s = stocks[row]
+        if row <= 0:      # row 0 是上证指数固定行
+            return None
+        stocks = self._user_rows()
+        idx = row - 1      # 减去固定行偏移
+        if idx < 0 or idx >= len(stocks):
+            return None
+        return stocks[idx]
+
+    def _edit_alias(self):
+        s = self._selected_user_stock()
+        if not s:
+            return
         alias, ok = QInputDialog.getText(
             self, "修改别名", f"{s['code']} 的别名:", text=s.get("alias", "")
         )
@@ -873,27 +943,32 @@ class ConfigDialog(QDialog):
             self._refresh_list()
 
     def _remove(self):
-        row = self.listbox.currentRow()
-        if row < 0: return
-        stocks = self.config.get_stocks()
-        if row >= len(stocks): return
-        s = stocks[row]
+        s = self._selected_user_stock()
+        if not s:
+            return
         if QMessageBox.question(self, "确认", f"删除 {s['code']}?") == QMessageBox.Yes:
             self.config.remove_stock(s["code"])
             self._refresh_list()
 
     def _up(self):
         row = self.listbox.currentRow()
-        if row <= 0: return
-        self.config.move_stock(self.config.get_stocks()[row]["code"], -1)
+        s = self._selected_user_stock()
+        if row <= 1 or not s:      # 第 1 行是第一只用户股票，不能再上移
+            return
+        self.config.move_stock(s["code"], -1)
         self._refresh_list()
         self.listbox.setCurrentRow(row - 1)
 
     def _down(self):
         row = self.listbox.currentRow()
-        stocks = self.config.get_stocks()
-        if row < 0 or row >= len(stocks) - 1: return
-        self.config.move_stock(stocks[row]["code"], +1)
+        s = self._selected_user_stock()
+        if not s:
+            return
+        stocks = self._user_rows()
+        idx = row - 1
+        if idx >= len(stocks) - 1:
+            return
+        self.config.move_stock(s["code"], +1)
         self._refresh_list()
         self.listbox.setCurrentRow(row + 1)
 
@@ -968,7 +1043,8 @@ class ConfigDialog(QDialog):
 # =========================================================================
 class StockDesktopApp(QWidget):
 
-    sig_update = pyqtSignal(str, float, float, str, str)  # code, price, pct, color, arrow
+    sig_update = pyqtSignal(str, float, float, str, str, int, int, float)
+    # code, price, pct, color, arrow, bid1_vol(手), ask1_vol(手), seal_ratio(%)
     sig_update_time = pyqtSignal(str, bool)  # ts, ok
     sig_update_invalid = pyqtSignal(str)
     sig_toggle = pyqtSignal()
@@ -1007,6 +1083,7 @@ class StockDesktopApp(QWidget):
         self._init_hotkey()
         self._init_internal_shortcut()
         self._start_refresh()
+        self._ensure_status_watch()
 
     def _rebuild_theme(self):
         self.theme = Theme(self.theme_name, self.config.get_color_overrides(self.theme_name))
@@ -1016,7 +1093,10 @@ class StockDesktopApp(QWidget):
         # - Qt.Window 明确顶级窗口身份（虽然 QWidget 默认就是 Window，但显式更稳）
         # - FramelessWindowHint 无标题栏
         # - WindowStaysOnTopHint 始终置顶
-        # - WindowDoesNotAcceptFocus 不抢焦点、不在任务栏、但鼠标事件正常（不像 Tool 会丢 move）
+        # - WindowDoesNotAcceptFocus 不抢焦点、但鼠标事件正常（不像 Tool 会丢 move）
+        #
+        # 任务栏不显示图标由 _hide_from_taskbar() 用 Win32 WS_EX_TOOLWINDOW 实现，
+        # 这样既能去掉任务栏按钮，又不会像 Qt.Tool 那样丢失鼠标 move 事件（拖不动）。
         flags = (Qt.Window
                  | Qt.FramelessWindowHint
                  | Qt.WindowStaysOnTopHint
@@ -1026,6 +1106,52 @@ class StockDesktopApp(QWidget):
         self.setWindowFlags(flags)
         wc = self.config.get_window_config()
         self.move(int(wc.get("x", 100)), int(wc.get("y", 100)))
+
+    def _hide_from_taskbar(self):
+        """Windows: 任务栏不显示本窗口，但系统托盘图标保留。
+
+        做法：给原生窗口加 WS_EX_TOOLWINDOW 扩展样式，并去掉 WS_EX_APPWINDOW。
+        效果等同于任务栏上的"隐藏图标"行为 —— 窗口照常显示、可拖动，
+        只有任务栏按钮消失；QSystemTrayIcon 是独立的，不受影响。
+
+        注意：setWindowFlags 会重建原生窗口（HWND 会变），
+        所以每次改过 flags 后都要重新调用一次。
+        """
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            hwnd = wintypes.HWND(int(self.winId()))
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080   # 工具窗口：不进任务栏
+            WS_EX_APPWINDOW = 0x00040000    # 强制出现在任务栏（要去掉）
+
+            user32 = ctypes.windll.user32
+            # 64 位下 HWND 是 64 位指针，必须显式声明 argtypes，
+            # 否则默认按 32 位 int 传参会截断 HWID，导致设置无效。
+            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongW.restype = wintypes.LONG
+            user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+            user32.SetWindowLongW.restype = wintypes.LONG
+
+            exstyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            exstyle |= WS_EX_TOOLWINDOW
+            exstyle &= ~WS_EX_APPWINDOW
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, exstyle)
+        except Exception as e:
+            print(f"[Taskbar] 隐藏任务栏图标失败: {e}")
+
+    def showEvent(self, event):
+        """窗口显示后应用"任务栏不显示"样式。
+
+        放在 showEvent 里可以覆盖所有显示路径：
+        启动、从托盘恢复、配置变更后重设 flags 等。
+        """
+        super().showEvent(event)
+        # 延后一拍，确保原生窗口完全创建后再设置扩展样式
+        QTimer.singleShot(0, self._hide_from_taskbar)
 
     def paintEvent(self, event):
         """手动绘制半透明背景。
@@ -1054,7 +1180,11 @@ class StockDesktopApp(QWidget):
         )
 
     def _init_ui(self):
-        """原版布局：标题栏一行（左：表头 / 右：⚙ ✕），下面股票行。"""
+        """布局：表头与数据同处一个 GridLayout（列宽天然对齐），
+        右上角第 7 列放 ⚙ ✕ 按钮。
+
+        表格列：名称 | 最新价 | 涨跌幅 | 买1 | 卖1 | 封成比
+        """
         old = self.layout()
         if old:
             while old.count():
@@ -1068,22 +1198,36 @@ class StockDesktopApp(QWidget):
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(0)
 
-        # ===== 标题行：左表头 + 右按钮（加大可拖动区域）=====
-        title_row = QHBoxLayout()
-        title_row.setSpacing(8)
-        title_row.setContentsMargins(0, 4, 0, 4)  # 上下各 4px padding
+        # ===== 行情网格：表头 + 分隔线 + 数据 + 右上角按钮 =====
+        self.stock_container = QFrame()
+        self.stock_container.setStyleSheet("background: transparent;")
+        self.stock_layout = QGridLayout(self.stock_container)
+        self.stock_layout.setContentsMargins(0, 0, 0, 0)
+        self.stock_layout.setHorizontalSpacing(8)
+        self.stock_layout.setVerticalSpacing(0)
+        layout.addWidget(self.stock_container)
 
-        # 左：表头（淡灰色）
-        self.header_label = QLabel("名称        最新价     涨跌幅")
-        self.header_label.setFont(self._make_font(-2))
-        self.header_label.setStyleSheet(
-            f"color: {self.theme['header']}; background: transparent;"
-            f" padding: 4px 0; margin: 0;"
-        )
-        title_row.addWidget(self.header_label, 1)
-        title_row.addStretch(1)
+        # --- 表头（row 0）---
+        self.header_labels = []
+        hfont = self._make_font(-2)
+        for col, text in enumerate(COL_HEADERS):
+            lbl = QLabel(text)
+            lbl.setFont(hfont)
+            lbl.setStyleSheet(
+                f"color: {self.theme['header']}; background: transparent;"
+                f" padding: 4px 0; margin: 0;"
+            )
+            lbl.setAlignment(
+                Qt.AlignLeft if col == 0 else (Qt.AlignRight | Qt.AlignVCenter)
+            )
+            self.stock_layout.addWidget(lbl, 0, col)
+            self.header_labels.append(lbl)
 
-        # 右：⚙ ✕（按钮高度加大到 24px，更容易点中）
+        # --- 右上角按钮（第 7 列，与表头同一行）---
+        btn_box = QHBoxLayout()
+        btn_box.setSpacing(4)
+        btn_box.setContentsMargins(0, 4, 0, 4)
+
         self.config_btn = QPushButton(ICON_COG)
         self.config_btn.setFont(self._make_font(0))
         self.config_btn.setFixedSize(22, 24)
@@ -1091,7 +1235,7 @@ class StockDesktopApp(QWidget):
         self.config_btn.setToolTip("设置")
         self.config_btn.setStyleSheet(self._btn_style("btn"))
         self.config_btn.clicked.connect(self._show_config)
-        title_row.addWidget(self.config_btn)
+        btn_box.addWidget(self.config_btn)
 
         self.close_btn = QPushButton(ICON_CLOSE)
         self.close_btn.setFont(self._make_font(0, True))
@@ -1100,18 +1244,22 @@ class StockDesktopApp(QWidget):
         self.close_btn.setToolTip("隐藏到托盘 (Esc)")
         self.close_btn.setStyleSheet(self._btn_style("btn", close=True))
         self.close_btn.clicked.connect(self._hide_to_tray)
-        title_row.addWidget(self.close_btn)
+        btn_box.addWidget(self.close_btn)
 
-        layout.addLayout(title_row)
+        self.stock_layout.addLayout(btn_box, 0, COL_COUNT)
 
-        # ===== 行情表（股票行）=====
-        self.stock_container = QFrame()
-        self.stock_container.setStyleSheet("background: transparent;")
-        self.stock_layout = QGridLayout(self.stock_container)
-        self.stock_layout.setContentsMargins(0, 0, 0, 0)
-        self.stock_layout.setHorizontalSpacing(8)
-        self.stock_layout.setVerticalSpacing(0)
-        layout.addWidget(self.stock_container)
+        # --- 分隔线（row 1）---
+        sep = QFrame()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet(f"background: {self.theme['sep']}; border: none;")
+        self.stock_layout.addWidget(sep, 1, 0, 1, COL_COUNT)
+
+        # --- 列宽：名称最宽，数字列窄；按钮列不拉伸 ---
+        self.stock_layout.setColumnStretch(0, 4)
+        for c in range(1, COL_COUNT):
+            self.stock_layout.setColumnStretch(c, 2)
+        self.stock_layout.setColumnStretch(COL_COUNT, 0)
+
         self._init_stock_labels()
 
         # ===== 底部时间戳 =====
@@ -1124,32 +1272,41 @@ class StockDesktopApp(QWidget):
         layout.addWidget(self.time_label)
 
     def _init_stock_labels(self):
-        """只画股票数据行；表头在 _init_ui 的标题行里。"""
+        """只画股票数据行；表头和分隔线由 _init_ui 建好（row 0 / row 1）。
+
+        列结构：名称 | 最新价 | 涨跌幅 | 买1 | 卖1 | 封成比
+        第一行固定为上证指数（INDEX_ROW_CODE），用户不可删除。
+        """
         font = self._make_font(0)
+        small = self._make_font(-2)
 
-        # 分隔线（表头与数据的视觉分隔）
-        sep = QFrame()
-        sep.setFixedHeight(1)
-        sep.setStyleSheet(f"background: {self.theme['sep']}; border: none;")
-        self.stock_layout.addWidget(sep, 0, 0, 1, 3)
+        # 行情行 = 上证指数（固定第一行） + 用户配置的股票
+        rows = [{"code": INDEX_ROW_CODE, "alias": INDEX_ROW_NAME, "_fixed": True}]
+        for s in self.config.get_stocks():
+            # 上证指数已在首行，避免重复
+            if s["code"] == INDEX_ROW_CODE:
+                continue
+            rows.append(s)
 
-        # 列宽自适应
-        self.stock_layout.setColumnStretch(0, 3)
-        self.stock_layout.setColumnStretch(1, 2)
-        self.stock_layout.setColumnStretch(2, 2)
-
-        # 数据行
-        for row, s in enumerate(self.config.get_stocks()):
+        for row, s in enumerate(rows):
             code = s["code"]
             alias = s.get("alias", code)
-            grid_row = row + 1
+            grid_row = row + 2   # row 0 = 表头, row 1 = 分隔线
 
             nl = QLabel(alias)
             nl.setFont(font)
-            nl.setStyleSheet(
-                f"color: {self.theme['text']}; background: transparent;"
-                f" padding: 0; margin: 0;"
-            )
+            if s.get("_fixed"):
+                # 上证指数用表头色区分，提示这是固定基准行
+                nl.setStyleSheet(
+                    f"color: {self.theme['header']}; background: transparent;"
+                    f" padding: 0; margin: 0;"
+                )
+                nl.setToolTip("上证指数（固定显示，不可删除）")
+            else:
+                nl.setStyleSheet(
+                    f"color: {self.theme['text']}; background: transparent;"
+                    f" padding: 0; margin: 0;"
+                )
             nl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             self.stock_layout.addWidget(nl, grid_row, 0)
 
@@ -1171,7 +1328,43 @@ class StockDesktopApp(QWidget):
             cl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.stock_layout.addWidget(cl, grid_row, 2)
 
-            self.stock_labels[code] = {"name": nl, "price": pl, "change": cl}
+            # 买一挂单量（手）
+            bl = QLabel("--")
+            bl.setFont(small)
+            bl.setStyleSheet(
+                f"color: {self.theme['up']}; background: transparent;"
+                f" padding: 0; margin: 0;"
+            )
+            bl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            bl.setToolTip("买一挂单量（手）")
+            self.stock_layout.addWidget(bl, grid_row, 3)
+
+            # 卖一挂单量（手）
+            al = QLabel("--")
+            al.setFont(small)
+            al.setStyleSheet(
+                f"color: {self.theme['down']}; background: transparent;"
+                f" padding: 0; margin: 0;"
+            )
+            al.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            al.setToolTip("卖一挂单量（手）")
+            self.stock_layout.addWidget(al, grid_row, 4)
+
+            # 涨停封成比（%）
+            sl = QLabel("--")
+            sl.setFont(small)
+            sl.setStyleSheet(
+                f"color: {self.theme['neutral']}; background: transparent;"
+                f" padding: 0; margin: 0;"
+            )
+            sl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            sl.setToolTip("涨停封成比 = 封单金额 / 流通市值")
+            self.stock_layout.addWidget(sl, grid_row, 5)
+
+            self.stock_labels[code] = {
+                "name": nl, "price": pl, "change": cl,
+                "bid1": bl, "ask1": al, "seal": sl,
+            }
 
     # ---- 应用配置（不重建 UI，仅样式刷新） ----
     def apply_config(self):
@@ -1194,6 +1387,8 @@ class StockDesktopApp(QWidget):
         if int(self.windowFlags()) != int(flags):
             self.setWindowFlags(flags)
             self.show()
+            # setWindowFlags 重建了原生窗口，需要重新应用任务栏隐藏样式
+            QTimer.singleShot(0, self._hide_from_taskbar)
 
         self.update()
         self._restyle_all()
@@ -1207,10 +1402,12 @@ class StockDesktopApp(QWidget):
         except Exception:
             pass
         try:
-            self.header_label.setFont(self._make_font(-2))
-            self.header_label.setStyleSheet(
-                f"color: {self.theme['header']}; background: transparent;"
-            )
+            for lbl in getattr(self, 'header_labels', []):
+                lbl.setFont(self._make_font(-2))
+                lbl.setStyleSheet(
+                    f"color: {self.theme['header']}; background: transparent;"
+                    f" padding: 4px 0; margin: 0;"
+                )
         except Exception:
             pass
         try:
@@ -1222,10 +1419,19 @@ class StockDesktopApp(QWidget):
             pass
 
     def _rebuild_stock_rows(self):
-        while self.stock_layout.count():
-            it = self.stock_layout.takeAt(0)
-            w = it.widget()
-            if w: w.setParent(None); w.deleteLater()
+        """只重建数据行（row >= 2），保留表头(row 0)、分隔线(row 1)、按钮列。"""
+        # 移除 row >= 2 的所有 widget
+        for i in reversed(range(self.stock_layout.count())):
+            item = self.stock_layout.itemAt(i)
+            w = item.widget()
+            if w is None:
+                continue
+            # 通过几何位置判断是否在数据行区域
+            r, c, _, _ = self.stock_layout.getItemPosition(i)
+            if r >= 2:
+                self.stock_layout.removeWidget(w)
+                w.setParent(None)
+                w.deleteLater()
         self.stock_labels.clear()
         self._init_stock_labels()
 
@@ -1239,17 +1445,39 @@ class StockDesktopApp(QWidget):
                 self.refresh_timer.stop(); self.refresh_timer.deleteLater()
             except Exception:
                 pass
-        interval = self.config.get_refresh_interval()
+        interval = self._adaptive_interval()
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._refresh_stocks)
         self.refresh_timer.start(interval)
         self._refresh_stocks()
 
+    def _ensure_status_watch(self):
+        """每秒检查一次交易时段，跨时段时自动调整刷新频率。"""
+        if getattr(self, '_status_watch', None) is None:
+            self._status_watch = QTimer(self)
+            self._status_watch.timeout.connect(self._check_status_change)
+            self._status_watch.start(1000)
+            self._last_status = self._market_status()
+
+    def _check_status_change(self):
+        """时段变化时重启定时器，用新的刷新频率。"""
+        cur = self._market_status()
+        if cur != getattr(self, '_last_status', None):
+            self._last_status = cur
+            self._restart_timer()
+
+    def _all_codes(self):
+        """需要请求的代码列表 = 上证指数（固定首行） + 用户配置的股票。"""
+        codes = [INDEX_ROW_CODE]
+        for s in self.config.get_stocks():
+            if s["code"] != INDEX_ROW_CODE:
+                codes.append(s["code"])
+        return codes
+
     def _refresh_stocks(self):
-        stocks = self.config.get_stocks()
-        if not stocks:
+        codes = self._all_codes()
+        if not codes:
             return
-        codes = [s["code"] for s in stocks]
 
         def fetch():
             ok = False
@@ -1270,7 +1498,12 @@ class StockDesktopApp(QWidget):
                         else:
                             color = self.theme["neutral"]
                             arrow = ""
-                        self.sig_update.emit(code, price, change_pct, color, arrow)
+                        self.sig_update.emit(
+                            code, price, change_pct, color, arrow,
+                            int(info.get("bid1_vol", 0) or 0),
+                            int(info.get("ask1_vol", 0) or 0),
+                            float(info.get("seal_ratio", 0.0) or 0.0),
+                        )
                     elif code in self.stock_labels and not info.get("valid"):
                         self.sig_update_invalid.emit(code)
             except Exception as e:
@@ -1280,8 +1513,9 @@ class StockDesktopApp(QWidget):
 
         threading.Thread(target=fetch, daemon=True).start()
 
-    # Signals: 5 个参数 — code, price, change_pct, color, arrow
-    def _on_update_label(self, code, price, change_pct, color, arrow):
+    # Signals: 8 个参数 — code, price, pct, color, arrow, bid1_vol, ask1_vol, seal_ratio
+    def _on_update_label(self, code, price, change_pct, color, arrow,
+                         bid1_vol=0, ask1_vol=0, seal_ratio=0.0):
         if code in self.stock_labels:
             labels = self.stock_labels[code]
             labels["price"].setText(f"{price:.2f}")
@@ -1294,14 +1528,90 @@ class StockDesktopApp(QWidget):
                 f"color: {color}; background: transparent; padding: 0; margin: 0;"
             )
 
+            # 买一挂单量（手）
+            labels["bid1"].setText(f"{bid1_vol:,}" if bid1_vol else "--")
+            # 卖一挂单量（手）
+            labels["ask1"].setText(f"{ask1_vol:,}" if ask1_vol else "--")
+            # 涨停封成比（%）
+            if seal_ratio > 0:
+                labels["seal"].setText(f"{seal_ratio:.2f}%")
+                labels["seal"].setStyleSheet(
+                    f"color: {self.theme['up']}; background: transparent;"
+                    f" padding: 0; margin: 0;"
+                )
+            else:
+                labels["seal"].setText("--")
+                labels["seal"].setStyleSheet(
+                    f"color: {self.theme['neutral']}; background: transparent;"
+                    f" padding: 0; margin: 0;"
+                )
+
     def _on_update_invalid(self, code):
         if code in self.stock_labels:
             self.stock_labels[code]["price"].setText("--")
 
     def _on_update_time(self, ts, ok):
-        # ok 保留参数（信号约定），但简单起见不切换状态点
-        prefix = "" if ok else f"{ICON_DOT} "
-        self.time_label.setText(f"更新: {prefix}{ts}")
+        """更新底部时间戳，并显示当前交易时段状态。"""
+        status = self._market_status()
+        if status == STATUS_AUCTION:
+            # 集合竞价期间高亮提示
+            self.time_label.setText(f"{ICON_REFRESH} {ts}  {STATUS_AUCTION}")
+            self.time_label.setStyleSheet(
+                f"color: {self.theme['up']}; background: transparent;"
+            )
+        elif status == STATUS_TRADING:
+            self.time_label.setText(f"{ICON_REFRESH} {ts}")
+            self.time_label.setStyleSheet(
+                f"color: {self.theme['time']}; background: transparent;"
+            )
+        elif status == STATUS_LUNCH:
+            self.time_label.setText(f"{ICON_REFRESH} {ts}  {STATUS_LUNCH}")
+            self.time_label.setStyleSheet(
+                f"color: {self.theme['time']}; background: transparent;"
+            )
+        else:
+            prefix = "" if ok else f"{ICON_DOT} "
+            self.time_label.setText(f"{ICON_REFRESH} {prefix}{ts}  {STATUS_CLOSED}")
+            self.time_label.setStyleSheet(
+                f"color: {self.theme['time']}; background: transparent;"
+            )
+
+    @staticmethod
+    def _market_status(now=None):
+        """判断当前所处交易时段。
+
+        返回 STATUS_TRADING / STATUS_AUCTION / STATUS_LUNCH / STATUS_CLOSED。
+        集合竞价（09:15-09:25 开盘、14:57-15:00 收盘）期间接口会返回
+        虚拟撮合价和实时挂单，此时也应有动态刷新。
+        """
+        now = now or datetime.now()
+        hm = now.strftime("%H:%M")
+        if AUCTION_OPEN[0] <= hm <= AUCTION_OPEN[1]:
+            return STATUS_AUCTION
+        if TRADING_AM[0] <= hm <= TRADING_AM[1]:
+            return STATUS_TRADING
+        if TRADING_AM[1] < hm < TRADING_PM[0]:
+            return STATUS_LUNCH
+        if TRADING_PM[0] <= hm < AUCTION_CLOSE[0]:
+            return STATUS_TRADING
+        if AUCTION_CLOSE[0] <= hm <= AUCTION_CLOSE[1]:
+            return STATUS_AUCTION
+        return STATUS_CLOSED
+
+    def _adaptive_interval(self):
+        """按交易时段自适应刷新间隔。
+
+        集合竞价 / 连续竞价：按用户设置高频刷新
+        午休：减半
+        休市：大幅降低（省流量、减少请求）
+        """
+        base = self.config.get_refresh_interval()
+        status = self._market_status()
+        if status in (STATUS_AUCTION, STATUS_TRADING):
+            return base
+        if status == STATUS_LUNCH:
+            return max(base * 2, 2000)
+        return max(base * 5, 5000)
 
     # ---- 拖动 ----
     def mousePressEvent(self, event):
