@@ -4,10 +4,10 @@
 
 **桌面悬浮的极简 A 股盯盘小工具 / A lightweight floating A-share stock ticker**
 
-[![GitHub release](https://img.shields.io/github/v/release/yourname/ashare-watch-helper?style=flat-square)](https://github.com/yourname/ashare-watch-helper/releases)
+[![GitHub release](https://img.shields.io/github/v/release/Easter127/ashare-watch-helper?style=flat-square)](https://github.com/Easter127/ashare-watch-helper/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#-系统要求)
-[![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![PyQt5](https://img.shields.io/badge/PyQt5-5.15%2B-green?logo=qt&logoColor=white)](https://www.riverbankcomputing.com/software/pyqt/)
 
 [English](#english) · [中文](#中文)
@@ -27,11 +27,15 @@
 **盯盘助手** 是一个轻量级的桌面悬浮股票盯盘工具，专为 A 股设计：
 
 - 🪟 **完全透明背景** — 0% 也能清晰阅读文字
-- 🎨 **9 种颜色全可自定义** — 涨绿/跌红（中国 A 股习惯）
+- 🎨 **9 种颜色全可自定义** — 涨红/跌绿（中国 A 股习惯）
+- 📊 **买一 / 卖一挂单量（手）** — 实时盘口挂单
+- 🔥 **涨停封成比** — 封单金额 / 流通市值，判断封板强度
+- 📈 **上证指数固定首行** — 大盘基准永远可见，不可删除
+- ⏱️ **集合竞价实时数据** — 09:15-09:25 / 14:57-15:00 也能看到虚拟撮合价与挂单变化
 - ⌨️ **可自定义全局快捷键** — 默认 `Alt+E`
-- 🔄 **新浪 + 腾讯双数据源** — 自动重试
+- 🔄 **腾讯 + 新浪双数据源** — 自动重试
 - 📌 **窗口置顶 / 自由拖动**
-- 🖥️ **系统托盘 + 双击恢复**
+- 🖥️ **系统托盘 + 双击恢复**（任务栏不占位）
 - 💾 **配置实时保存**
 - 🇨🇳 **完整支持中文路径和中文 alias**
 - 📦 **单文件 exe，绿色无依赖**
@@ -48,11 +52,11 @@
 
 > 推荐普通用户直接下载 exe，**无需安装 Python**。
 
-### 最新版 (v1.0.0)
+### 最新版 (v1.2.0)
 
 | 平台 | 文件 | 大小 |
 | :--- | :--- | :---: |
-| 🪟 Windows (x64) | [**ashare-watch-helper.exe**](https://github.com/yourname/ashare-watch-helper/releases/latest/download/ashare-watch-helper.exe) | ~42 MB |
+| 🪟 Windows (x64) | [**ashare-watch-helper.exe**](https://github.com/Easter127/ashare-watch-helper/releases/latest/download/ashare-watch-helper.exe) | ~42 MB |
 | 🐧 Linux / 🍎 macOS | 需要自行 `pip install` + 运行 `.py` | — |
 
 > 📌 点击文件名称即可下载。下载后**双击运行**，首次启动会在 exe 旁边生成 `monitor_config.json`。
@@ -71,7 +75,7 @@
 ### 方式二：从源码运行
 
 ```bash
-git clone https://github.com/yourname/ashare-watch-helper.git
+git clone https://github.com/Easter127/ashare-watch-helper.git
 cd ashare-watch-helper
 pip install -r requirements.txt
 python src/stock_desktop.py
@@ -94,6 +98,30 @@ python src/stock_desktop.py
 | `colors.{theme}.{key}` | 颜色覆盖 | （无） |
 
 可覆盖颜色键：`text` `price` `header` `time` `sep` `up` `down` `bg` `border`
+
+## 📊 表格字段说明
+
+| 列 | 含义 | 单位 |
+|---|---|---|
+| 名称 | 股票别名（上证指数固定第一行） | — |
+| 最新价 | 当前价（集合竞价期间为虚拟撮合价） | 元 |
+| 涨跌幅 | 相对昨收 | % |
+| 买1 | 买一档挂单量 | 手 |
+| 卖1 | 卖一档挂单量 | 手 |
+| 封成比 | 涨停封单金额 / 流通市值 | % |
+
+**封成比**只在个股已封住涨停价时有意义（现价 = 涨停价），未涨停显示 `--`。
+
+## ⏱️ 交易时段
+
+| 时段 | 状态 | 说明 |
+|---|---|---|
+| 09:15 - 09:25 | 集合竞价 | 显示虚拟撮合价与实时挂单 |
+| 09:30 - 11:30 | 连续竞价 | 正常行情 |
+| 11:30 - 13:00 | 午间休市 | 降低刷新频率 |
+| 13:00 - 14:57 | 连续竞价 | 正常行情 |
+| 14:57 - 15:00 | 集合竞价 | 收盘集合竞价 |
+| 其他 | 休市 | 大幅降低刷新频率 |
 
 ## 🎮 使用
 
@@ -149,7 +177,7 @@ A: PyInstaller 打包偶尔被启发式扫描误报，是已知问题。添加�
 - ⌨️ **Customizable global hotkey** — defaults to `Alt+E`
 - 🔄 **Sina + Tencent dual data source** — auto-retry
 - 📌 **Always-on-top / freely draggable**
-- 🖥️ **System tray / double-click to restore**
+- 🖥️ **System tray / double-click to restore** (no taskbar button)
 - 💾 **Config saved in real time**
 - 🇨🇳 **Full Chinese path & alias support**
 - 📦 **Single-file exe, zero dependencies**
@@ -162,11 +190,11 @@ A: PyInstaller 打包偶尔被启发式扫描误报，是已知问题。添加�
 
 > Most users should grab the prebuilt exe. **No Python required.**
 
-### Latest release (v1.0.0)
+### Latest release (v1.2.0)
 
 | Platform | File | Size |
 | :--- | :--- | :---: |
-| 🪟 Windows (x64) | [**ashare-watch-helper.exe**](https://github.com/yourname/ashare-watch-helper/releases/latest/download/ashare-watch-helper.exe) | ~42 MB |
+| 🪟 Windows (x64) | [**ashare-watch-helper.exe**](https://github.com/Easter127/ashare-watch-helper/releases/latest/download/ashare-watch-helper.exe) | ~42 MB |
 | 🐧 Linux / 🍎 macOS | Run from source: `pip install` + `python src/stock_desktop.py` | — |
 
 > 📌 Click the filename to download. After downloading, **double-click to run**. On first launch, `monitor_config.json` will be created next to the exe.
@@ -183,7 +211,7 @@ A: PyInstaller 打包偶尔被启发式扫描误报，是已知问题。添加�
 ### Option 2: From source
 
 ```bash
-git clone https://github.com/yourname/ashare-watch-helper.git
+git clone https://github.com/Easter127/ashare-watch-helper.git
 cd ashare-watch-helper
 pip install -r requirements.txt
 python src/stock_desktop.py
@@ -252,6 +280,6 @@ PRs welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <div align="center">
 
-**[⭐ Star this repo](https://github.com/yourname/ashare-watch-helper)** if you find it useful!
+**[⭐ Star this repo](https://github.com/Easter127/ashare-watch-helper)** if you find it useful!
 
 </div>
