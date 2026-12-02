@@ -21,6 +21,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ['3.9', '3.10', '3.12']
+        exclude:
+          # ubuntu-latest(26.04) 不再提供 Python 3.9 构建，3.9 单独用 24.04 跑
+          - os: ubuntu-latest
+            python-version: '3.9'
+        include:
+          - os: ubuntu-24.04
+            python-version: '3.9'
 
     steps:
     - uses: actions/checkout@v4

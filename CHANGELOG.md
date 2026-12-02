@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     → 改用 `libgl1`，并补装 `libx11-xcb1`
   - macOS / Python 3.8：`PyObjC: Need at least Python 3.9`（pynput 依赖的 pyobjc 要求 ≥3.9）
     → CI 矩阵调整为 3.9 / 3.10 / 3.12
+  - Ubuntu / Python 3.9：`The version '3.9' with architecture 'x64' was not found for Ubuntu 26.04`
+    → 3.9 这一格改用 `ubuntu-24.04` 运行
 
 ### 变更 / Changed
 - 仓库历史整理：原先 78 条经 GitHub API 逐文件上传产生的 `Update xxx` 提交，重写为 9 条语义化提交
