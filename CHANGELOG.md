@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.1] - 2026-12-02
 
 ### 修复 / Fixed
 - `CHANGELOG.md` 历史版本日期仍为 `2024-XX-XX` 占位符，已替换为实际发布日（1.0.0 = 2026-09-09，1.1.0 = 2026-11-30，1.2.0 = 2026-12-01）
@@ -84,7 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 跨 pynput 版本兼容（`GlobalHotKeys` 主路径 + `add_hotkey` 备选 + Qt 窗口级兜底）
 - GitHub Actions CI（3 OS × 3 Python 矩阵）
 
-[Unreleased]: https://github.com/Easter127/ashare-watch-helper/compare/v1.2.0...HEAD
+[1.2.1]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.2.1
 [1.0.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.0.0
 [1.1.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.1.0
 [1.2.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.2.0
