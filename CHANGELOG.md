@@ -5,7 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0] - 2024-XX-XX
+## [Unreleased]
+
+### 修复 / Fixed
+- `CHANGELOG.md` 历史版本日期仍为 `2024-XX-XX` 占位符，已替换为实际发布日（1.0.0 = 2026-09-09，1.1.0 = 2026-11-30，1.2.0 = 2026-12-01）
+
+### 变更 / Changed
+- 新增 `AGENTS.md`，明确工作目录、构建产物与"推送前先确认"的协作约定
+- `.gitignore` 补充 `build_work/` 与 `dist_*/`，避免 PyInstaller 构建产物（含 42MB 单文件 exe）被误提交到仓库
+
+## [1.2.0] - 2026-12-01
 
 ### 新增 / Added
 - **买一 / 卖一挂单量（手）** 两列，实时盘口挂单量
@@ -30,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 上证指数与深市 `000001`（平安银行）代码反查冲突，导致数据串行
 - 收盘集合竞价时段边界（14:57）归类错误
 
-## [1.1.0] - 2024-XX-XX
+## [1.1.0] - 2026-11-30
 
 ### 新增 / Added
 - **任务栏不再显示窗口图标**，仅保留右下角系统托盘图标
@@ -41,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 修复 / Fixed
 - 64 位环境下 HWND 被截断导致 Win32 扩展样式设置失效（补充 `ctypes.argtypes` 声明）
 
-## [1.0.0] - 2024-XX-XX
+## [1.0.0] - 2026-09-09
 
 ### 🎉 Initial Release
 
@@ -75,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 跨 pynput 版本兼容（`GlobalHotKeys` 主路径 + `add_hotkey` 备选 + Qt 窗口级兜底）
 - GitHub Actions CI（3 OS × 3 Python 矩阵）
 
+[Unreleased]: https://github.com/Easter127/ashare-watch-helper/compare/v1.2.0...HEAD
 [1.0.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.0.0
 [1.1.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.1.0
 [1.2.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.2.0
