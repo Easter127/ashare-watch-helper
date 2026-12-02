@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     → CI 矩阵调整为 3.9 / 3.10 / 3.12
   - Ubuntu / Python 3.9：`The version '3.9' with architecture 'x64' was not found for Ubuntu 26.04`
     → 3.9 这一格改用 `ubuntu-24.04` 运行
+  - Release 上传：`Resource not accessible by integration` → `build-exe` job 补 `permissions: contents: write`
 
 ### 变更 / Changed
 - 仓库历史整理：原先 78 条经 GitHub API 逐文件上传产生的 `Update xxx` 提交，重写为 9 条语义化提交

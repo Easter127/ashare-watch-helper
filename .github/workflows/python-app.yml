@@ -92,6 +92,8 @@ jobs:
     runs-on: windows-latest
     needs: test
     if: github.event_name == 'release' && github.event.action == 'published'
+    permissions:
+      contents: write
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
