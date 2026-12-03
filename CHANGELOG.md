@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### 新增 / Added
+- **成本价录入与编辑**：设置 → 股票列表 → 选中股票 →「设置成本价」；添加股票时也可直接录入。
+  留空或填 `0` 表示不计算该股票的收益率
+- **收益率列**：主窗口表格新增「收益率」列，按 `(最新价 − 成本价) / 成本价` 自动计算，
+  涨用红色、跌用绿色；未设置成本价显示 `--`，上证指数固定行不参与计算
+
+### 变更 / Changed
+- 表格列结构由 6 列调整为 7 列：名称 | 最新价 | 涨跌幅 | 收益率 | 买1 | 卖1 | 封成比
+- 配置文件新增 `cost` 字段；旧配置自动迁移为 `0`（等于未设置），不影响原有行为
+
 ## [1.2.2] - 2026-12-02
 
 ### 修复 / Fixed
