@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-18
+
+### 新增
+- 添加股票可以直接输名称，代码自动带出来
+- 支持填持仓数量（手）
+
+### 变更
+- 成本价改成三位小数
+- 收益率列悬停可看持仓和浮动盈亏
+
 ## [1.3.0] - 2026-12-03
 
 ### 新增 / Added
@@ -119,6 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 跨 pynput 版本兼容（`GlobalHotKeys` 主路径 + `add_hotkey` 备选 + Qt 窗口级兜底）
 - GitHub Actions CI（3 OS × 3 Python 矩阵）
 
+[1.4.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.3.0
 [1.2.2]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.2.2
 [1.2.1]: https://github.com/Easter127/ashare-watch-helper/releases/tag/v1.2.1

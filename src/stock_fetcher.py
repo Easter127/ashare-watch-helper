@@ -11,10 +11,12 @@
 - 涨停封成比（封单金额 / 流通市值）
 - 集合竞价期间的虚拟撮合价与实时挂单
 """
+import json
 import re
 import threading
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 import requests
 
@@ -36,6 +38,11 @@ TENCENT_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 }
 
+# 智能选股（按名称/代码搜索）：smartbox.gtimg.cn
+SEARCH_URL = "https://smartbox.gtimg.cn/s3/"
+# 只保留沪深的股票和基金，排除港股、窝轮等衍生品
+SEARCH_TYPES = ("GP-A", "ETF", "LOF", "FJ")
+
 # 内置指数：内部代码 -> (腾讯前缀代码, 显示名)
 # 用内部 ID 避免和个股代码冲突（比如 000001 在深市是平安银行，在沪市是上证指数）
 INDEX_SPECS = {
@@ -51,6 +58,7 @@ class StockFetcher:
     def __init__(self):
         self._lock = threading.Lock()
         self._name_cache = {}
+        self._search_cache = {}
 
     # ------------------------------------------------------------------
     # 代码转换
@@ -89,6 +97,61 @@ class StockFetcher:
     # ------------------------------------------------------------------
     # 对外接口
     # ------------------------------------------------------------------
+    def search_stocks(self, query, limit=10):
+        """按名称或代码搜索，返回 [(代码, 名称)]。
+
+        腾讯智能选股接口，返回形如：
+            v_hint="sh~600519~贵州茅台~gzmt~GP-A^sz~000001~..."
+        名称是 JSON 转义的，需要解码；候选项用 ^ 分隔。
+        """
+        query = (query or "").strip()
+        if not query:
+            return []
+
+        with self._lock:
+            cached = self._search_cache.get(query)
+        if cached is not None:
+            return cached[:limit]
+
+        resp = self._http_get(f"{SEARCH_URL}?q={quote(query)}&t=all", TENCENT_HEADERS)
+        if resp is None:
+            return []
+
+        text = resp.text
+        if '"' not in text:
+            return []
+        body = text.split('"')[1]
+
+        out = []
+        for item in body.split("^"):
+            fields = item.split("~")
+            if len(fields) < 3:
+                continue
+            market, code = fields[0].strip(), fields[1].strip()
+            if market not in ("sh", "sz"):
+                continue
+            if len(fields) > 4 and fields[4].strip() not in SEARCH_TYPES:
+                continue
+            name = self._unescape_name(fields[2])
+            if not code or not name:
+                continue
+            out.append((code, name))
+
+        with self._lock:
+            self._search_cache[query] = out
+        return out[:limit]
+
+    @staticmethod
+    def _unescape_name(raw):
+        """腾讯返回的名称是 JSON 转义的（\\uXXXX），这里还原。"""
+        raw = (raw or "").strip()
+        if "\\u" not in raw:
+            return raw
+        try:
+            return json.loads(f'"{raw}"')
+        except Exception:
+            return raw
+
     def get_stock_info(self, code):
         results = self.get_stocks_info([code])
         if results:

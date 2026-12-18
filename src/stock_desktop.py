@@ -37,7 +37,8 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QPushButton, QDialog, QListWidget, QListWidgetItem, QLineEdit, QComboBox, QCheckBox,
+    QPushButton, QDialog, QDialogButtonBox, QListWidget, QListWidgetItem,
+    QLineEdit, QComboBox, QCheckBox,
     QSpinBox, QSlider, QDoubleSpinBox, QMessageBox, QMenu, QFrame,
     QInputDialog, QShortcut, QSizePolicy, QGroupBox, QFormLayout,
     QFontComboBox, QColorDialog, QTabWidget, QStyle
@@ -252,12 +253,16 @@ class StockConfig:
         wc.setdefault("hotkey", DEFAULT_HOTKEY)
         # colors
         cfg.setdefault("colors", {})
-        # stocks：每只补 cost（成本价，0 = 未设置，不计算收益率）
+        # stocks：每只补 cost（成本价，0 = 未设置）与 shares（持仓手数，0 = 未设置）
         for s in cfg.setdefault("stocks", []):
             try:
-                s["cost"] = float(s.get("cost") or 0.0)
+                s["cost"] = round(float(s.get("cost") or 0.0), 3)
             except (TypeError, ValueError):
                 s["cost"] = 0.0
+            try:
+                s["shares"] = max(int(float(s.get("shares") or 0)), 0)
+            except (TypeError, ValueError):
+                s["shares"] = 0
 
     def save_config(self):
         try:
@@ -291,7 +296,7 @@ class StockConfig:
         return DEFAULT_COLORS.get(theme, DEFAULT_COLORS[DEFAULT_THEME])[key]
 
     # -- 写 API --
-    def add_stock(self, code, alias=None, cost=0.0) -> bool:
+    def add_stock(self, code, alias=None, cost=0.0, shares=0) -> bool:
         code = code.strip()
         stocks = self.get_stocks()
         for s in stocks:
@@ -301,25 +306,54 @@ class StockConfig:
                     self.save_config()
                 return False
         try:
-            cost = float(cost or 0.0)
+            cost = round(float(cost or 0.0), 3)
         except (TypeError, ValueError):
             cost = 0.0
-        stocks.append({"code": code, "alias": alias or code, "cost": max(cost, 0.0)})
+        try:
+            shares = max(int(float(shares or 0)), 0)
+        except (TypeError, ValueError):
+            shares = 0
+        stocks.append({"code": code, "alias": alias or code,
+                       "cost": max(cost, 0.0), "shares": shares})
         self.save_config()
         return True
 
-    def set_cost(self, code, cost) -> bool:
-        """设置某只股票的成本价；0 表示清除（不计算收益率）。"""
-        try:
-            cost = float(cost or 0.0)
-        except (TypeError, ValueError):
-            return False
+    def set_position(self, code, cost=None, shares=None) -> bool:
+        """设置成本价（元）与持仓数量（手）；None 表示不动该项。"""
         for s in self.get_stocks():
             if s["code"] == code:
-                s["cost"] = max(cost, 0.0)
+                if cost is not None:
+                    try:
+                        s["cost"] = max(round(float(cost), 3), 0.0)
+                    except (TypeError, ValueError):
+                        return False
+                if shares is not None:
+                    try:
+                        s["shares"] = max(int(float(shares)), 0)
+                    except (TypeError, ValueError):
+                        return False
                 self.save_config()
                 return True
         return False
+
+    def get_position(self, code):
+        """返回 (成本价, 持仓手数)。"""
+        for s in self.get_stocks():
+            if s["code"] == code:
+                try:
+                    cost = float(s.get("cost") or 0.0)
+                except (TypeError, ValueError):
+                    cost = 0.0
+                try:
+                    shares = int(float(s.get("shares") or 0))
+                except (TypeError, ValueError):
+                    shares = 0
+                return cost, shares
+        return 0.0, 0
+
+    def set_cost(self, code, cost) -> bool:
+        """设置某只股票的成本价；0 表示清除（不计算收益率）。"""
+        return self.set_position(code, cost=cost)
 
     def get_cost(self, code) -> float:
         for s in self.get_stocks():
@@ -734,7 +768,7 @@ class ConfigDialog(QDialog):
         for text, handler in [
             (f"{ICON_PLUS} 添加", self._add),
             ("修改别名", self._edit_alias),
-            ("设置成本价", self._edit_cost),
+            ("成本价/持仓", self._edit_position),
             ("删除", self._remove),
             ("▲ 上移", self._up),
             ("▼ 下移", self._down),
@@ -939,65 +973,130 @@ class ConfigDialog(QDialog):
         for s in self.config.get_stocks():
             if s["code"] == INDEX_ROW_CODE:
                 continue
-            try:
-                cost = float(s.get("cost") or 0.0)
-            except (TypeError, ValueError):
-                cost = 0.0
-            cost_txt = f"成本 {cost:.2f}" if cost > 0 else "成本未设置"
-            self.listbox.addItem(
-                f"{s['code']}    —    {s.get('alias', s['code'])}    |    {cost_txt}"
-            )
+            cost, shares = self.config.get_position(s["code"])
+            cost_txt = f"成本 {cost:.3f}" if cost > 0 else "成本未设置"
+            shares_txt = f"持仓 {shares} 手" if shares > 0 else ""
+            tail = f"    |    {cost_txt}"
+            if shares_txt:
+                tail += f"    |    {shares_txt}"
+            self.listbox.addItem(f"{s['code']}    —    {s.get('alias', s['code'])}{tail}")
+
+    def _resolve_stock(self, query):
+        """把输入的代码或名称解析成 (代码, 名称)，失败返回 (None, None)。"""
+        query = (query or "").strip()
+        if not query:
+            return None, None
+
+        fetcher = getattr(self.parent(), "fetcher", None)
+        results = fetcher.search_stocks(query) if fetcher else []
+
+        if not results:
+            if query.isdigit() and len(query) == 6:
+                # 新股之类的搜不到，直接按代码收，名称交给行情接口
+                return query, query
+            QMessageBox.warning(self, "没找到", f"没找到「{query}」，请直接输入 6 位代码")
+            return None, None
+
+        if len(results) == 1:
+            return results[0]
+
+        labels = [f"{c}    {n}" for c, n in results]
+        pick, ok = QInputDialog.getItem(self, "选择股票", "匹配到多个，选一个：", labels, 0, False)
+        if not ok:
+            return None, None
+        return results[labels.index(pick)]
 
     def _add(self):
-        code, ok = QInputDialog.getText(self, f"{ICON_PLUS} 添加股票", "6 位代码:")
-        if not ok or not code.strip():
+        query, ok = QInputDialog.getText(
+            self, f"{ICON_PLUS} 添加股票", "股票代码或名称（如 600519 或 贵州茅台）:"
+        )
+        if not ok or not query.strip():
             return
-        alias, ok2 = QInputDialog.getText(self, f"{ICON_PLUS} 添加股票", "别名 (可留空):")
-        alias = alias.strip() if ok2 and alias.strip() else ""
+        code, name = self._resolve_stock(query)
+        if not code:
+            return
+
         cost = 0.0
-        cost_txt, ok3 = QInputDialog.getText(self, f"{ICON_PLUS} 添加股票", "成本价 (可留空):")
+        cost_txt, ok3 = QInputDialog.getText(self, "添加股票", f"{name} 成本价（元，可留空）:")
         if ok3 and cost_txt.strip():
             try:
-                cost = float(cost_txt.strip())
+                cost = round(float(cost_txt.strip()), 3)
             except ValueError:
-                QMessageBox.warning(self, "格式错误", "成本价必须是数字，本次按未设置处理")
-                cost = 0.0
+                QMessageBox.warning(self, "格式错误", "成本价必须是数字")
+                return
             if cost < 0:
-                QMessageBox.warning(self, "格式错误", "成本价不能为负数，本次按未设置处理")
-                cost = 0.0
-        self.config.add_stock(code.strip(), alias or None, cost)
+                QMessageBox.warning(self, "格式错误", "成本价不能为负数")
+                return
+
+        shares = 0
+        shares_txt, ok4 = QInputDialog.getText(
+            self, "添加股票", f"{name} 持仓数量（手，可留空，1 手 = 100 股）:"
+        )
+        if ok4 and shares_txt.strip():
+            try:
+                shares = int(float(shares_txt.strip()))
+            except ValueError:
+                QMessageBox.warning(self, "格式错误", "持仓数量必须是整数")
+                return
+            if shares < 0:
+                QMessageBox.warning(self, "格式错误", "持仓数量不能为负数")
+                return
+
+        self.config.add_stock(code, name, cost, shares)
         self._refresh_list()
 
-    def _edit_cost(self):
-        """设置 / 修改选中股票的成本价（留空或 0 = 清除）。"""
+    def _edit_position(self):
+        """编辑选中股票的成本价（元）与持仓数量（手）。"""
         s = self._selected_user_stock()
         if not s:
             return
-        try:
-            cur = float(s.get("cost") or 0.0)
-        except (TypeError, ValueError):
-            cur = 0.0
-        text, ok = QInputDialog.getText(
-            self, "设置成本价",
-            f"{s['code']} 的成本价 (留空或填 0 表示不计算):",
-            text=(f"{cur:g}" if cur > 0 else "")
-        )
-        if not ok:
+        cost, shares = self.config.get_position(s["code"])
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"成本价 / 持仓 — {s['code']}")
+        dlg.setMinimumWidth(340)
+        form = QFormLayout(dlg)
+
+        cost_edit = QLineEdit(f"{cost:.3f}" if cost > 0 else "")
+        cost_edit.setPlaceholderText("成本价（元），留空表示不设置")
+        shares_edit = QLineEdit(str(shares) if shares else "")
+        shares_edit.setPlaceholderText("持仓数量（手），1 手 = 100 股")
+        form.addRow("成本价", cost_edit)
+        form.addRow("持仓数量（手）", shares_edit)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+
+        if dlg.exec_() != QDialog.Accepted:
             return
-        text = text.strip()
-        if not text:
-            self.config.set_cost(s["code"], 0.0)
-            self._refresh_list()
-            return
-        try:
-            cost = float(text)
-        except ValueError:
-            QMessageBox.warning(self, "格式错误", "成本价必须是数字")
-            return
-        if cost < 0:
-            QMessageBox.warning(self, "格式错误", "成本价不能为负数")
-            return
-        self.config.set_cost(s["code"], cost)
+
+        cost_val = 0.0
+        text = cost_edit.text().strip()
+        if text:
+            try:
+                cost_val = round(float(text), 3)
+            except ValueError:
+                QMessageBox.warning(self, "格式错误", "成本价必须是数字")
+                return
+            if cost_val < 0:
+                QMessageBox.warning(self, "格式错误", "成本价不能为负数")
+                return
+
+        shares_val = 0
+        text2 = shares_edit.text().strip()
+        if text2:
+            try:
+                shares_val = int(float(text2))
+            except ValueError:
+                QMessageBox.warning(self, "格式错误", "持仓数量必须是整数")
+                return
+            if shares_val < 0:
+                QMessageBox.warning(self, "格式错误", "持仓数量不能为负数")
+                return
+
+        self.config.set_position(s["code"], cost_val, shares_val)
         self._refresh_list()
 
     def _user_rows(self):
@@ -1364,13 +1463,18 @@ class StockDesktopApp(QWidget):
         font = self._make_font(0)
         small = self._make_font(-2)
 
-        # 成本价映射：code -> 成本价（0 = 未设置）
-        self.cost_map = {}
+        # 持仓映射：code -> (成本价, 持仓手数)
+        self.position_map = {}
         for s in self.config.get_stocks():
             try:
-                self.cost_map[s["code"]] = float(s.get("cost") or 0.0)
+                cost = float(s.get("cost") or 0.0)
             except (TypeError, ValueError):
-                self.cost_map[s["code"]] = 0.0
+                cost = 0.0
+            try:
+                shares = int(float(s.get("shares") or 0))
+            except (TypeError, ValueError):
+                shares = 0
+            self.position_map[s["code"]] = (cost, shares)
 
         # 行情行 = 上证指数（固定第一行） + 用户配置的股票
         rows = [{"code": INDEX_ROW_CODE, "alias": INDEX_ROW_NAME, "_fixed": True}]
@@ -1632,7 +1736,7 @@ class StockDesktopApp(QWidget):
             )
 
             # 收益率 = (最新价 - 成本价) / 成本价；未设置成本价则显示 --
-            cost = float(getattr(self, "cost_map", {}).get(code, 0.0) or 0.0)
+            cost, shares = getattr(self, "position_map", {}).get(code, (0.0, 0))
             if cost > 0:
                 rate = (price - cost) / cost * 100.0
                 r_sign = "+" if rate > 0 else ""
@@ -1646,11 +1750,23 @@ class StockDesktopApp(QWidget):
                 labels["rate"].setStyleSheet(
                     f"color: {r_color}; background: transparent; padding: 0; margin: 0;"
                 )
+                if shares > 0:
+                    profit = (price - cost) * shares * 100   # 手 -> 股
+                    labels["rate"].setToolTip(
+                        f"成本 {cost:.3f} 元 · 持仓 {shares} 手（{shares * 100} 股）"
+                        f" · 浮动盈亏 {profit:+,.2f} 元"
+                    )
+                else:
+                    labels["rate"].setToolTip(f"成本 {cost:.3f} 元")
             else:
                 labels["rate"].setText("--")
                 labels["rate"].setStyleSheet(
                     f"color: {self.theme['neutral']}; background: transparent; padding: 0; margin: 0;"
                 )
+                if shares > 0:
+                    labels["rate"].setToolTip(f"持仓 {shares} 手（{shares * 100} 股），未设置成本价")
+                else:
+                    labels["rate"].setToolTip("未设置成本价")
 
             # 买一挂单量（手）
             labels["bid1"].setText(f"{bid1_vol:,}" if bid1_vol else "--")
